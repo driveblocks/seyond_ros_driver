@@ -41,3 +41,4 @@ lidars:
       roll: 0.0                                       #Roll  unit: rad (-2pi, 2pi)
 
       transform_matrix: ''                            #Transformation matrix string
+      target_frame_rate: 10.0                         #Target frame rate for throttling

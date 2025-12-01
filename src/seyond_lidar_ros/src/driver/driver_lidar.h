@@ -7,25 +7,24 @@
  */
 
 #pragma once
-#include <pcl/point_cloud.h>
 #include <pcl/common/transforms.h>
+#include <pcl/point_cloud.h>
+
 #include <Eigen/Eigen>
 #include <atomic>
 #include <chrono>
-#include <memory>
-#include <string>
-#include <vector>
-#include <thread>
-#include <mutex>
-#include <fstream>
 #include <condition_variable>
-
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "point_types.h"
 #include "sdk_common/inno_lidar_packet.h"
 #include "sdk_common/ring_id_converter_interface.h"
 #include "utils/inno_lidar_log.h"
-
 
 #ifdef ENABLE_XYZIT
 typedef seyond::PointXYZIT SeyondPoint;
@@ -79,6 +78,8 @@ struct LidarConfig {
   double yaw;
   double roll;
   std::string transform_matrix;
+
+  double target_frame_rate;
 };
 
 struct TransformParam {
@@ -92,27 +93,37 @@ struct TransformParam {
 
 class DriverLidar {
  public:
-  explicit DriverLidar(const LidarConfig& lidar_config);
+  explicit DriverLidar(const LidarConfig &lidar_config);
   ~DriverLidar();
 
   // static callback warpper
-  static void lidar_message_callback_s(int32_t handle, void *ctx, uint32_t from_remote, enum InnoMessageLevel level,
-                                       enum InnoMessageCode code, const char *error_message);
-  static int32_t lidar_data_callback_s(int32_t handle, void *ctx, const InnoDataPacket *pkt);
-  static int32_t lidar_status_callback_s(int32_t handle, void *ctx, const InnoStatusPacket *pkt);
-  static void lidar_log_callback_s(void *ctx, enum InnoLogLevel level, const char *header1, const char *header2,
+  static void lidar_message_callback_s(int32_t handle, void *ctx,
+                                       uint32_t from_remote,
+                                       enum InnoMessageLevel level,
+                                       enum InnoMessageCode code,
+                                       const char *error_message);
+  static int32_t lidar_data_callback_s(int32_t handle, void *ctx,
+                                       const InnoDataPacket *pkt);
+  static int32_t lidar_status_callback_s(int32_t handle, void *ctx,
+                                         const InnoStatusPacket *pkt);
+  static void lidar_log_callback_s(void *ctx, enum InnoLogLevel level,
+                                   const char *header1, const char *header2,
                                    const char *msg);
   // lidar configuration
-  static void init_log_s(std::string &log_limit,
-                         const std::function<void(int32_t, const char *, const char *)> &callback);
+  static void init_log_s(
+      std::string &log_limit,
+      const std::function<void(int32_t, const char *, const char *)> &callback);
   void start_lidar();
   void stop_lidar();
 
-  void register_publish_packet_callback(const std::function<void(const int8_t*, uint64_t, double, bool)>& callback) {
+  void register_publish_packet_callback(
+      const std::function<void(const int8_t *, uint64_t, double, bool)>
+          &callback) {
     packet_publish_cb_ = callback;
   }
   void register_publish_frame_callback(
-      const std::function<void(pcl::PointCloud<SeyondPoint> &, double)> &callback) {
+      const std::function<void(pcl::PointCloud<SeyondPoint> &, double)>
+          &callback) {
     frame_publish_cb_ = callback;
   }
   void init_transform_matrix();
@@ -122,8 +133,8 @@ class DriverLidar {
  private:
   // callback group
   int32_t lidar_data_callback(const InnoDataPacket *pkt);
-  void lidar_message_callback(uint32_t from_remote, enum InnoMessageLevel level, enum InnoMessageCode code,
-                               const char *msg);
+  void lidar_message_callback(uint32_t from_remote, enum InnoMessageLevel level,
+                              enum InnoMessageCode code, const char *msg);
   int32_t lidar_status_callback(const InnoStatusPacket *pkt);
 
   void convert_and_parse(const InnoDataPacket *pkt);
@@ -136,7 +147,8 @@ class DriverLidar {
   void start_check_datacallback_thread();
   void data_packet_parse(const InnoDataPacket *pkt);
   template <typename PointType>
-  void point_xyz_data_parse(bool is_use_refl, uint32_t point_num, PointType point_ptr);
+  void point_xyz_data_parse(bool is_use_refl, uint32_t point_num,
+                            PointType point_ptr);
 
  public:
   LidarConfig param_;
@@ -146,9 +158,10 @@ class DriverLidar {
 
   pcl::PointCloud<SeyondPoint>::Ptr pcl_pc_ptr;
 
-  std::function<void(const int8_t*, uint64_t, double, bool)> packet_publish_cb_;
-  std::function<void(pcl::PointCloud<SeyondPoint>&, double)> frame_publish_cb_;
-  static std::function<void(int32_t, const char*, const char*)> ros_log_cb_s_;
+  std::function<void(const int8_t *, uint64_t, double, bool)>
+      packet_publish_cb_;
+  std::function<void(pcl::PointCloud<SeyondPoint> &, double)> frame_publish_cb_;
+  static std::function<void(int32_t, const char *, const char *)> ros_log_cb_s_;
 
   // status
   bool is_running_{false};
