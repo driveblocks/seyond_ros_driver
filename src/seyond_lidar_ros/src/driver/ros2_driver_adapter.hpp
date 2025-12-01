@@ -9,24 +9,22 @@
 #pragma once
 
 #include <pcl_conversions/pcl_conversions.h>
-
-#include <rclcpp/rclcpp.hpp>
-#include <sensor_msgs/msg/point_cloud2.hpp>
-#include <std_msgs/msg/float64.hpp>
 #include <yaml-cpp/yaml.h>
 
 #include <limits>
 #include <memory>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/float64.hpp>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "driver_lidar.h"
-#include "yaml_tools.hpp"
 #include "seyond/msg/seyond_packet.hpp"
 #include "seyond/msg/seyond_scan.hpp"
 #include "src/multi_fusion/ros2_multi_fusion.hpp"
-
+#include "yaml_tools.hpp"
 
 #define ROS_INFO(...) RCLCPP_INFO(rclcpp::get_logger("seyond"), __VA_ARGS__)
 #define ROS_DEBUG(...) RCLCPP_DEBUG(rclcpp::get_logger("seyond"), __VA_ARGS__)
@@ -35,52 +33,72 @@
 #define ROS_FATAL(...) RCLCPP_FATAL(rclcpp::get_logger("seyond"), __VA_ARGS__)
 
 class ROSAdapter {
- public:
-  ROSAdapter(std::shared_ptr<rclcpp::Node> node_ptr, const seyond::LidarConfig& lidar_config) {
+public:
+  ROSAdapter(std::shared_ptr<rclcpp::Node> node_ptr,
+             const seyond::LidarConfig &lidar_config) {
     node_ptr_ = node_ptr;
     driver_ptr_ = std::make_unique<seyond::DriverLidar>(lidar_config);
     inno_scan_msg_ = std::make_unique<seyond::msg::SeyondScan>();
     lidar_config_ = lidar_config;
+
+    if (lidar_config_.target_frame_rate > 0.0 &&
+        lidar_config_.target_frame_rate < NATIVE_FRAME_RATE) {
+      // Calculate how many native frames to skip to reach the target rate.
+      throttle_factor_ = static_cast<uint32_t>(
+          std::round(NATIVE_FRAME_RATE / lidar_config_.target_frame_rate));
+      ROS_INFO("Throttling enabled. Native: %.1f Hz, Target: %.1f Hz. Throttle "
+               "Factor: %u",
+               NATIVE_FRAME_RATE, lidar_config_.target_frame_rate,
+               throttle_factor_);
+    } else {
+      // Default to 1 (no throttling) if target rate is 10 Hz or higher, or
+      // invalid.
+      throttle_factor_ = 1;
+      ROS_INFO("Throttling disabled. Publishing at native rate (%.1f Hz).",
+               NATIVE_FRAME_RATE);
+    }
   }
 
-  ~ROSAdapter() {
-    driver_ptr_.reset();
-  }
+  ~ROSAdapter() { driver_ptr_.reset(); }
 
   void init() {
     rclcpp::QoS qos(rclcpp::KeepLast(10));
     qos.reliable();
-    inno_frame_pub_ = node_ptr_->create_publisher<sensor_msgs::msg::PointCloud2>(lidar_config_.frame_topic, qos);
+    inno_frame_pub_ =
+        node_ptr_->create_publisher<sensor_msgs::msg::PointCloud2>(
+            lidar_config_.frame_topic, qos);
     driver_ptr_->register_publish_frame_callback(
-        std::bind(&ROSAdapter::publishFrame, this, std::placeholders::_1, std::placeholders::_2));
+        std::bind(&ROSAdapter::publishFrame, this, std::placeholders::_1,
+                  std::placeholders::_2));
 
     if (lidar_config_.packet_mode || lidar_config_.replay_rosbag) {
-      inno_pkt_pub_ = node_ptr_->create_publisher<seyond::msg::SeyondScan>(lidar_config_.packet_topic, 100);
+      inno_pkt_pub_ = node_ptr_->create_publisher<seyond::msg::SeyondScan>(
+          lidar_config_.packet_topic, 100);
       inno_pkt_sub_ = node_ptr_->create_subscription<seyond::msg::SeyondScan>(
-          lidar_config_.packet_topic, 100, std::bind(&ROSAdapter::subscribePacket, this, std::placeholders::_1));
-      driver_ptr_->register_publish_packet_callback(std::bind(&ROSAdapter::publishPacket, this, std::placeholders::_1,
-                                                              std::placeholders::_2, std::placeholders::_3,
-                                                              std::placeholders::_4));
+          lidar_config_.packet_topic, 100,
+          std::bind(&ROSAdapter::subscribePacket, this, std::placeholders::_1));
+      driver_ptr_->register_publish_packet_callback(std::bind(
+          &ROSAdapter::publishPacket, this, std::placeholders::_1,
+          std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
     }
   }
 
-  void start() {
-    driver_ptr_->start_lidar();
-  }
+  void start() { driver_ptr_->start_lidar(); }
 
-  void stop() {
-    driver_ptr_->stop_lidar();
-  }
+  void stop() { driver_ptr_->stop_lidar(); }
 
- private:
+private:
   void subscribePacket(const seyond::msg::SeyondScan::SharedPtr msg) {
-    for (const auto& pkt : msg->packets) {
-      if (lidar_config_.replay_rosbag && pkt.has_table && !driver_ptr_->anglehv_table_init_) {
+    for (const auto &pkt : msg->packets) {
+      if (lidar_config_.replay_rosbag && pkt.has_table &&
+          !driver_ptr_->anglehv_table_init_) {
         driver_ptr_->anglehv_table_.resize(pkt.table.size());
-        std::memcpy(driver_ptr_->anglehv_table_.data(), pkt.table.data(), pkt.table.size());
+        std::memcpy(driver_ptr_->anglehv_table_.data(), pkt.table.data(),
+                    pkt.table.size());
         driver_ptr_->anglehv_table_init_ = true;
       }
-      driver_ptr_->convert_and_parse(reinterpret_cast<const int8_t*>(pkt.data.data()));
+      driver_ptr_->convert_and_parse(
+          reinterpret_cast<const int8_t *>(pkt.data.data()));
     }
 
     if (msg->is_last_scan) {
@@ -98,7 +116,8 @@ class ROSAdapter {
     }
   }
 
-  void publishPacket(const int8_t* pkt, uint64_t pkt_len, double timestamp, bool next_idx) {
+  void publishPacket(const int8_t *pkt, uint64_t pkt_len, double timestamp,
+                     bool next_idx) {
     if (next_idx) {
       frame_count_++;
       inno_scan_msg_->timestamp = timestamp;
@@ -122,13 +141,21 @@ class ROSAdapter {
       frame_count_ = 0;
       msg.has_table = true;
       msg.table.resize(driver_ptr_->anglehv_table_.size());
-      std::memcpy(msg.table.data(), driver_ptr_->anglehv_table_.data(), driver_ptr_->anglehv_table_.size());
+      std::memcpy(msg.table.data(), driver_ptr_->anglehv_table_.data(),
+                  driver_ptr_->anglehv_table_.size());
     }
     packets_width_++;
     inno_scan_msg_->packets.emplace_back(msg);
   }
 
-  void publishFrame(const pcl::PointCloud<SeyondPoint>& frame, double timestamp) {
+  void publishFrame(const pcl::PointCloud<SeyondPoint> &frame,
+                    double timestamp) {
+    frame_publish_count_++;
+    if (frame_publish_count_ < throttle_factor_) {
+      return;
+    }
+    frame_publish_count_ = 0;
+
     sensor_msgs::msg::PointCloud2 ros_msg;
     pcl::toROSMsg(frame, ros_msg);
     ros_msg.header.frame_id = lidar_config_.frame_id;
@@ -140,33 +167,40 @@ class ROSAdapter {
     inno_frame_pub_->publish(std::move(ros_msg));
   }
 
- private:
+private:
   seyond::LidarConfig lidar_config_;
   std::shared_ptr<rclcpp::Node> node_ptr_;
   std::unique_ptr<seyond::DriverLidar> driver_ptr_;
 
-  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr inno_frame_pub_{nullptr};
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr inno_frame_pub_{
+      nullptr};
   rclcpp::Publisher<seyond::msg::SeyondScan>::SharedPtr inno_pkt_pub_{nullptr};
-  rclcpp::Subscription<seyond::msg::SeyondScan>::SharedPtr inno_pkt_sub_{nullptr};
+  rclcpp::Subscription<seyond::msg::SeyondScan>::SharedPtr inno_pkt_sub_{
+      nullptr};
 
   std::unique_ptr<seyond::msg::SeyondScan> inno_scan_msg_;
 
   uint32_t frame_count_;
   uint32_t table_send_hz_{20};
   uint32_t packets_width_;
+  uint32_t frame_publish_count_{0};
+  uint32_t throttle_factor_{1};
+  const double NATIVE_FRAME_RATE = 10.0;
 };
 
 class ROSNode {
- public:
+public:
   void init() {
-    node_ptr_ = rclcpp::Node::make_shared("seyond", rclcpp::NodeOptions()
-                                                        .allow_undeclared_parameters(true)
-                                                        .automatically_declare_parameters_from_overrides(true)
-                                                        .use_intra_process_comms(true));
+    node_ptr_ = rclcpp::Node::make_shared(
+        "seyond", rclcpp::NodeOptions()
+                      .allow_undeclared_parameters(true)
+                      .automatically_declare_parameters_from_overrides(true)
+                      .use_intra_process_comms(true));
     std::string yaml_file;
     node_ptr_->get_parameter_or<std::string>("config_path", yaml_file, "");
     if (!yaml_file.empty()) {
-      int32_t ret = seyond::YamlTools::parseConfig(yaml_file, lidar_configs_, common_config_);
+      int32_t ret = seyond::YamlTools::parseConfig(yaml_file, lidar_configs_,
+                                                   common_config_);
       if (ret != 0) {
         ROS_ERROR("Parse config file failed");
         exit(0);
@@ -178,17 +212,20 @@ class ROSNode {
     lidar_num_ = lidar_configs_.size();
     ros_adapters_.resize(lidar_num_);
 
-    seyond::DriverLidar::init_log_s(common_config_.log_level, &ROSNode::rosLogCallback);
+    seyond::DriverLidar::init_log_s(common_config_.log_level,
+                                    &ROSNode::rosLogCallback);
     seyond::YamlTools::printConfig(lidar_configs_);
 
     for (int32_t i = 0; i < lidar_num_; i++) {
       lidar_configs_[i].index = i;
-      ros_adapters_[i] = std::make_unique<ROSAdapter>(node_ptr_, lidar_configs_[i]);
+      ros_adapters_[i] =
+          std::make_unique<ROSAdapter>(node_ptr_, lidar_configs_[i]);
       ros_adapters_[i]->init();
     }
 
     if (common_config_.fusion_enable) {
-      fusion_ = std::make_unique<seyond::MultiFusion>(node_ptr_, lidar_configs_, common_config_);
+      fusion_ = std::make_unique<seyond::MultiFusion>(node_ptr_, lidar_configs_,
+                                                      common_config_);
     }
   }
 
@@ -201,79 +238,102 @@ class ROSNode {
   void parseParams() {
     seyond::LidarConfig lidar_config;
     // common
-    node_ptr_->get_parameter_or<std::string>("log_level", common_config_.log_level, "info");
+    node_ptr_->get_parameter_or<std::string>("log_level",
+                                             common_config_.log_level, "info");
     common_config_.fusion_enable = false;
 
     // Parse parameters for ros
-    node_ptr_->get_parameter_or<bool>("replay_rosbag", lidar_config.replay_rosbag, false);
-    node_ptr_->get_parameter_or<bool>("packet_mode", lidar_config.packet_mode, false);
-    node_ptr_->get_parameter_or<int32_t>("aggregate_num", lidar_config.aggregate_num, 20);
-    node_ptr_->get_parameter_or<std::string>("frame_id", lidar_config.frame_id, "seyond");
-    node_ptr_->get_parameter_or<std::string>("frame_topic", lidar_config.frame_topic, "iv_points");
-    node_ptr_->get_parameter_or<std::string>("packet_topic", lidar_config.packet_topic, "iv_packets");
+    node_ptr_->get_parameter_or<bool>("replay_rosbag",
+                                      lidar_config.replay_rosbag, false);
+    node_ptr_->get_parameter_or<bool>("packet_mode", lidar_config.packet_mode,
+                                      false);
+    node_ptr_->get_parameter_or<int32_t>("aggregate_num",
+                                         lidar_config.aggregate_num, 20);
+    node_ptr_->get_parameter_or<std::string>("frame_id", lidar_config.frame_id,
+                                             "seyond");
+    node_ptr_->get_parameter_or<std::string>(
+        "frame_topic", lidar_config.frame_topic, "iv_points");
+    node_ptr_->get_parameter_or<std::string>(
+        "packet_topic", lidar_config.packet_topic, "iv_packets");
 
     // Parse parameters for driver
-    node_ptr_->get_parameter_or<std::string>("lidar_name", lidar_config.lidar_name, "seyond");
-    node_ptr_->get_parameter_or<std::string>("lidar_ip", lidar_config.lidar_ip, "172.168.1.10");
+    node_ptr_->get_parameter_or<std::string>("lidar_name",
+                                             lidar_config.lidar_name, "seyond");
+    node_ptr_->get_parameter_or<std::string>("lidar_ip", lidar_config.lidar_ip,
+                                             "172.168.1.10");
     node_ptr_->get_parameter_or<int32_t>("port", lidar_config.port, 8010);
-    node_ptr_->get_parameter_or<int32_t>("udp_port", lidar_config.udp_port, 8010);
-    node_ptr_->get_parameter_or<bool>("reflectance_mode", lidar_config.reflectance_mode, true);
-    node_ptr_->get_parameter_or<int32_t>("multiple_return", lidar_config.multiple_return, 1);
-    node_ptr_->get_parameter_or<bool>("enable_falcon_ring", lidar_config.enable_falcon_ring, false);
+    node_ptr_->get_parameter_or<int32_t>("udp_port", lidar_config.udp_port,
+                                         8010);
+    node_ptr_->get_parameter_or<bool>("reflectance_mode",
+                                      lidar_config.reflectance_mode, true);
+    node_ptr_->get_parameter_or<int32_t>("multiple_return",
+                                         lidar_config.multiple_return, 1);
+    node_ptr_->get_parameter_or<bool>("enable_falcon_ring",
+                                      lidar_config.enable_falcon_ring, false);
 
-    node_ptr_->get_parameter_or<bool>("continue_live", lidar_config.continue_live, false);
+    node_ptr_->get_parameter_or<bool>("continue_live",
+                                      lidar_config.continue_live, false);
 
-    node_ptr_->get_parameter_or<std::string>("pcap_file", lidar_config.pcap_file, "");
-    node_ptr_->get_parameter_or<std::string>("hv_table_file", lidar_config.hv_table_file, "");
-    node_ptr_->get_parameter_or<int32_t>("packet_rate", lidar_config.packet_rate, 10000);
-    node_ptr_->get_parameter_or<int32_t>("file_rewind", lidar_config.file_rewind, 0);
+    node_ptr_->get_parameter_or<std::string>("pcap_file",
+                                             lidar_config.pcap_file, "");
+    node_ptr_->get_parameter_or<std::string>("hv_table_file",
+                                             lidar_config.hv_table_file, "");
+    node_ptr_->get_parameter_or<int32_t>("packet_rate",
+                                         lidar_config.packet_rate, 10000);
+    node_ptr_->get_parameter_or<int32_t>("file_rewind",
+                                         lidar_config.file_rewind, 0);
 
-    node_ptr_->get_parameter_or<double>("max_range", lidar_config.max_range, 2000.0);  // unit: meter
-    node_ptr_->get_parameter_or<double>("min_range", lidar_config.min_range, 0.4);     // unit: meter
-    node_ptr_->get_parameter_or<std::string>("name_value_pairs", lidar_config.name_value_pairs, "");
-    node_ptr_->get_parameter_or<int32_t>("coordinate_mode", lidar_config.coordinate_mode, 3);
+    node_ptr_->get_parameter_or<double>("max_range", lidar_config.max_range,
+                                        2000.0); // unit: meter
+    node_ptr_->get_parameter_or<double>("min_range", lidar_config.min_range,
+                                        0.4); // unit: meter
+    node_ptr_->get_parameter_or<std::string>("name_value_pairs",
+                                             lidar_config.name_value_pairs, "");
+    node_ptr_->get_parameter_or<int32_t>("coordinate_mode",
+                                         lidar_config.coordinate_mode, 3);
 
-    node_ptr_->get_parameter_or<bool>("transform_enable", lidar_config.transform_enable, false);
+    node_ptr_->get_parameter_or<bool>("transform_enable",
+                                      lidar_config.transform_enable, false);
     node_ptr_->get_parameter_or<double>("x", lidar_config.x, 0.0);
     node_ptr_->get_parameter_or<double>("y", lidar_config.y, 0.0);
     node_ptr_->get_parameter_or<double>("z", lidar_config.z, 0.0);
     node_ptr_->get_parameter_or<double>("pitch", lidar_config.pitch, 0.0);
     node_ptr_->get_parameter_or<double>("yaw", lidar_config.yaw, 0.0);
     node_ptr_->get_parameter_or<double>("roll", lidar_config.roll, 0.0);
-    node_ptr_->get_parameter_or<std::string>("transform_matrix", lidar_config.transform_matrix, "");
+    node_ptr_->get_parameter_or<std::string>("transform_matrix",
+                                             lidar_config.transform_matrix, "");
 
     lidar_configs_.emplace_back(lidar_config);
   }
 
-  void spin() {
-    rclcpp::spin(this->node_ptr_);
-  }
+  void spin() { rclcpp::spin(this->node_ptr_); }
 
-  static void rosLogCallback(int32_t level, const char* header2, const char* msg) {
+  static void rosLogCallback(int32_t level, const char *header2,
+                             const char *msg) {
     switch (level) {
-      case 0:  // INNO_LOG_LEVEL_FATAL
-      case 1:  // INNO_LOG_LEVEL_CRITICAL
-        ROS_FATAL("%s %s", header2, msg);
-        break;
-      case 2:  // INNO_LOG_LEVEL_ERROR
-      case 3:  // INNO_LOG_LEVEL_TEMP
-        ROS_ERROR("%s %s", header2, msg);
-        break;
-      case 4:  // INNO_LOG_LEVEL_WARNING
-      case 5:  // INNO_LOG_LEVEL_DEBUG
-        ROS_WARN("%s %s", header2, msg);
-        break;
-      case 6:  // INNO_LOG_LEVEL_INFO
-        ROS_INFO("%s %s", header2, msg);
-        break;
-      case 7:  // INNO_LOG_LEVEL_TRACE
-      case 8:  // INNO_LOG_LEVEL_DETAIL
-      default:
-        ROS_DEBUG("%s %s", header2, msg);
+    case 0: // INNO_LOG_LEVEL_FATAL
+    case 1: // INNO_LOG_LEVEL_CRITICAL
+      ROS_FATAL("%s %s", header2, msg);
+      break;
+    case 2: // INNO_LOG_LEVEL_ERROR
+    case 3: // INNO_LOG_LEVEL_TEMP
+      ROS_ERROR("%s %s", header2, msg);
+      break;
+    case 4: // INNO_LOG_LEVEL_WARNING
+    case 5: // INNO_LOG_LEVEL_DEBUG
+      ROS_WARN("%s %s", header2, msg);
+      break;
+    case 6: // INNO_LOG_LEVEL_INFO
+      ROS_INFO("%s %s", header2, msg);
+      break;
+    case 7: // INNO_LOG_LEVEL_TRACE
+    case 8: // INNO_LOG_LEVEL_DETAIL
+    default:
+      ROS_DEBUG("%s %s", header2, msg);
     }
   }
 
- private:
+private:
   int32_t lidar_num_;
   std::shared_ptr<rclcpp::Node> node_ptr_;
 
