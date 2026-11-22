@@ -70,7 +70,7 @@ class ROSAdapter {
   }
 
   void init() {
-    rclcpp::QoS qos(rclcpp::KeepLast(10));
+    rclcpp::QoS qos(rclcpp::KeepLast(1));
     qos.reliable();
     inno_frame_pub_ = node_ptr_->create_publisher<sensor_msgs::msg::PointCloud2>(lidar_config_.frame_topic, qos);
     driver_ptr_->register_publish_frame_callback(
